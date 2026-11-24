@@ -333,13 +333,16 @@ class TestWebSearchPreExecute:
 
 class TestWebSearchExecute:
     @pytest.mark.asyncio
-    async def test_execute_fallback(self):
+    async def test_execute_without_backend_degrades_explicitly(self):
         skill = WebSearchSkill()
         result = await skill.execute({"query": "test query", "max_results": 5})
         assert result["query"] == "test query"
         assert "results" in result
-        assert result["total_found"] > 0
         assert "summary" in result
+        # CI 无搜索后端：必须显式失败，不得伪造条目
+        assert result["ok"] is False
+        assert result["error"] == "search_unavailable"
+        assert result["total_found"] == 0
 
 
 # ============================================================
