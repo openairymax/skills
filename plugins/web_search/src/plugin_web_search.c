@@ -4,19 +4,19 @@
  * @file plugin_web_search.c
  * @brief web_search 技能插件（C 实现，真实逻辑）
  *
- * 网络搜索（真实联网 + fallback 语义移植自 ecosystem/skills/src/web_search.py）：
+ * 网络搜索（真实联网，语义对齐 ecosystem/skills/src/web_search.py）：
  * C 插件经 fork+exec curl 抓取 DuckDuckGo HTML 结果页（可配置端点
  * AIRY_PLUGIN_WS_ENDPOINT），解析 result__a/result__snippet 产出真实结果；
- * 网络不可用/无 curl/超时/反爬时降级为搜索引擎链接生成，并完整实现其
- * 结果处理管线：
- *   1. 搜索引擎链接生成：query 做 URL 编码（空格→%20 等非字母数字字符），
- *      duckduckgo（relevance 1.0）与 google（relevance 0.9）两个结果
- *   2. URL 规范化去重：lowercase、去尾部 /、去 https?://www. 前缀、
- *      去 utm_*、ref、source 参数
- *   3. 相关性排序：query 词在 title+snippet 的匹配率
+ * 网络不可用/无 curl/超时/反爬时**显式失败**（ok=false、
+ * error=search_unavailable、results=[]），绝不生成搜索引擎链接冒充结果——
+ * 伪造结果会被模型当作事实引用。管线实现：
+ *   1. 结果处理：URL 规范化去重（lowercase、去尾部 /、去 https?://www.
+ *      前缀、去 utm_*、ref、source 参数）
+ *   2. 相关性排序：query 词在 title+snippet 的匹配率
  *      （0.6×relevance + 0.4×keyword_score），权威域加分，降序
- *   4. 截断到 max_results（默认 10，clamp 1..50）；query 长度>500 拒绝
- *   5. 输出 JSON：query / results[] / total_found / summary / mode / engine
+ *   3. 截断到 max_results（默认 10，clamp 1..50）；query 长度>500 拒绝
+ *   4. 输出 JSON：query / results[] / total_found / summary / mode / engine /
+ *      ok / degraded / error
  *
  * 插件 ABI（遵循 agentrt/daemons/tool_d 插件域约定，见 plugin_service.h）：
  *   - plugin_get_metadata()  （必需）
@@ -99,8 +99,9 @@ static const plugin_metadata_t g_metadata = {
     .version = "1.0.0",
     .author = "SPHARX",
     .description =
-        "Web search fallback provider: search engine link generation, "
-        "URL normalization, keyword-based relevance ranking",
+        "Web search provider: live DuckDuckGo retrieval with explicit "
+        "degradation (no fabricated result links), URL normalization, "
+        "keyword-based relevance ranking",
     .type = PLUGIN_TYPE_TOOL_PROVIDER,
     .api_version = 1,
     .min_airy_version = 1,
@@ -616,7 +617,8 @@ int plugin_start(void *user_data)
     if (!ud)
         return -1;
 
-    /* 自检：URL 编码 + 链接生成管线可用 */
+    /* 自检：URL 编码 + 去重 + 排序管线可用。夹具仅存活于进程内自检，
+     * 绝不作为检索结果对外返回。 */
     char encoded[WS_MAX_QUERY * 3 + 1];
     if (ws_url_encode("rust async", encoded, sizeof(encoded)) != 0)
         return -1;
@@ -625,12 +627,10 @@ int plugin_start(void *user_data)
 
     ws_result_set_t set;
     memset(&set, 0, sizeof(set));
-    ws_add_result(&set, "rust async", "https://duckduckgo.com/?q=rust%20async",
-                  "DuckDuckGo search results for: rust async", "duckduckgo",
-                  1.0);
-    ws_add_result(&set, "rust async",
-                  "https://www.google.com/search?q=rust%20async",
-                  "Google search results for: rust async", "google", 0.9);
+    ws_add_result(&set, "rust async", "https://example.com/a",
+                  "rust async programming", "fixture", 0.5);
+    ws_add_result(&set, "rust async", "https://example.com/b",
+                  "unrelated content", "fixture", 0.5);
     ws_deduplicate(&set);
     ws_rank(&set, "rust async");
     if (set.count != 2 || set.items[0].relevance < set.items[1].relevance)
@@ -711,7 +711,7 @@ int plugin_execute(const char *json_input, char **json_output)
     }
 
     /* 真实联网：抓取 DuckDuckGo HTML 结果页（可配置端点，默认 DDG）。
-     * 抓取/解析失败（无网络、无 curl、超时、反爬）→ 降级链接生成。 */
+     * 抓取/解析失败（无网络、无 curl、超时、反爬）→ 显式失败（见下）。 */
     ws_result_set_t set;
     memset(&set, 0, sizeof(set));
     int online = 0;
@@ -736,18 +736,33 @@ int plugin_execute(const char *json_input, char **json_output)
         free(html_buf);
     }
 
-    /* 降级：生成搜索引擎链接（offline fallback，双引擎） */
+    /* 检索不可用：显式失败，不生成链接冒充结果。返回合法 JSON + ok=false，
+     * 让上层能把「检索没做成」与「检索到零条」区分开。 */
     if (!online) {
-        char url[WS_URL_LEN];
-        char snip[WS_SNIPPET_LEN];
-        snprintf(url, sizeof(url), "https://duckduckgo.com/?q=%s", encoded);
-        snprintf(snip, sizeof(snip), "DuckDuckGo search results for: %.*s",
-                 (int)(WS_SNIPPET_LEN - 40), q->valuestring);
-        ws_add_result(&set, q->valuestring, url, snip, "duckduckgo", 1.0);
-        snprintf(url, sizeof(url), "https://www.google.com/search?q=%s", encoded);
-        snprintf(snip, sizeof(snip), "Google search results for: %.*s",
-                 (int)(WS_SNIPPET_LEN - 32), q->valuestring);
-        ws_add_result(&set, q->valuestring, url, snip, "google", 0.9);
+        cJSON *fail = cJSON_CreateObject();
+        if (!fail) {
+            cJSON_Delete(root);
+            return -1;
+        }
+        cJSON_AddStringToObject(fail, "query", q->valuestring);
+        cJSON_AddArrayToObject(fail, "results");
+        cJSON_AddNumberToObject(fail, "total_found", 0);
+        cJSON_AddStringToObject(fail, "summary",
+                                "Search unavailable: no reachable search backend. "
+                                "No results were retrieved; do not infer an answer.");
+        cJSON_AddStringToObject(fail, "mode", "unavailable");
+        cJSON_AddStringToObject(fail, "engine", engine);
+        cJSON_AddBoolToObject(fail, "ok", 0);
+        cJSON_AddBoolToObject(fail, "degraded", 1);
+        cJSON_AddStringToObject(fail, "error", "search_unavailable");
+        cJSON_Delete(root);
+
+        char *serialized = cJSON_PrintUnformatted(fail);
+        cJSON_Delete(fail);
+        if (!serialized)
+            return -1;
+        *json_output = serialized;
+        return 0;
     }
 
     /* 去重 → 排序 → 截断 */
@@ -778,11 +793,13 @@ int plugin_execute(const char *json_input, char **json_output)
 
     cJSON_AddNumberToObject(out, "total_found", (double)set.count);
     char summary[256];
-    snprintf(summary, sizeof(summary), "Found %zu results for '%s' (%s)",
-             set.count, q->valuestring, online ? "online" : "offline-links");
+    snprintf(summary, sizeof(summary), "Found %zu results for '%s' (online)",
+             set.count, q->valuestring);
     cJSON_AddStringToObject(out, "summary", summary);
-    cJSON_AddStringToObject(out, "mode", online ? "online" : "offline");
+    cJSON_AddStringToObject(out, "mode", "online");
     cJSON_AddStringToObject(out, "engine", engine);
+    cJSON_AddBoolToObject(out, "ok", 1);
+    cJSON_AddBoolToObject(out, "degraded", 0);
     (void)time_range;
 
     char *serialized = cJSON_PrintUnformatted(out);
