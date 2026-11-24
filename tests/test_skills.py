@@ -1,6 +1,8 @@
 # Copyright (c) 2026 SPHARX. All Rights Reserved.
 """Tests for ecosystem/skills/ — CodeReview, WebSearch, DataAnalysis, SecurityAudit, TextSummarization."""
 
+import asyncio
+
 import pytest
 
 from skills.src.code_review import CodeReviewSkill
@@ -266,13 +268,39 @@ class TestWebSearchRankResults:
         assert ranked[0]["url"] == "https://b.com"
 
 
-class TestWebSearchGenerateLinks:
-    def test_generates_search_links(self):
+class TestWebSearchUnavailable:
+    """检索通道不可用时必须显式失败，不得伪造结果。"""
+
+    def test_unavailable_returns_explicit_error(self, monkeypatch):
         skill = WebSearchSkill()
-        links = skill._generate_search_links("test query")
-        assert len(links) >= 2
-        assert any("duckduckgo" in l["url"] for l in links)
-        assert all(l["relevance"] > 0 for l in links)
+
+        async def _unavailable(*args, **kwargs):
+            return None
+
+        monkeypatch.setattr(skill, "_search_via_gateway", _unavailable)
+        out = asyncio.run(skill.execute({"query": "test query"}))
+
+        assert out["ok"] is False
+        assert out["degraded"] is True
+        assert out["error"] == "search_unavailable"
+        assert out["results"] == []
+        assert out["total_found"] == 0
+
+    def test_no_fabricated_results_helper(self):
+        assert not hasattr(WebSearchSkill, "_generate_search_links")
+
+    def test_empty_hits_are_not_an_error(self, monkeypatch):
+        skill = WebSearchSkill()
+
+        async def _empty(*args, **kwargs):
+            return []
+
+        monkeypatch.setattr(skill, "_search_via_gateway", _empty)
+        out = asyncio.run(skill.execute({"query": "test query"}))
+
+        assert out["ok"] is True
+        assert out["degraded"] is False
+        assert out["total_found"] == 0
 
 
 class TestWebSearchGenerateSummary:

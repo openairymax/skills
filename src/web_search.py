@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote_plus, urljoin
+from urllib.parse import urljoin
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -151,9 +151,24 @@ class WebSearchSkill(SkillPlugin):
         # 尝试通过 Gateway 执行搜索
         results = await self._search_via_gateway(query, max_results, engine, time_range)
 
-        # 如果 Gateway 不可用，返回搜索建议
-        if not results:
-            results = self._generate_search_links(query)
+        # 检索不可用（无 Gateway/无 requests/传输失败）时必须显式失败：
+        # 返回空结果并置 ok=false，绝不生成「搜索链接」冒充检索证据——
+        # 伪造结果会被模型当作事实引用，直接制造答非所问。
+        if results is None:
+            logger.warning("WebSearchSkill: no search backend available for %r", query)
+            return {
+                "query": query,
+                "results": [],
+                "total_found": 0,
+                "summary": (
+                    f"Search unavailable for '{query}': no reachable search backend. "
+                    "No results were retrieved; do not infer an answer from this call."
+                ),
+                "engine": engine,
+                "ok": False,
+                "degraded": True,
+                "error": "search_unavailable",
+            }
 
         # 去重
         results = self._deduplicate(results)
@@ -173,6 +188,8 @@ class WebSearchSkill(SkillPlugin):
             "total_found": len(results),
             "summary": summary,
             "engine": engine,
+            "ok": True,
+            "degraded": False,
         }
 
     # ── Gateway Search ────────────────────────────────────
@@ -183,8 +200,12 @@ class WebSearchSkill(SkillPlugin):
         max_results: int,
         engine: str,
         time_range: str,
-    ) -> List[Dict[str, Any]]:
-        """通过 Gateway API 执行搜索。"""
+    ) -> Optional[List[Dict[str, Any]]]:
+        """通过 Gateway API 执行搜索。
+
+        返回 ``None`` 表示检索通道不可用（无 requests / 传输失败 / 非 2xx），
+        与「检索成功但零命中」（返回 ``[]``）严格区分，供上层显式降级。
+        """
         try:
             import requests
 
@@ -202,35 +223,14 @@ class WebSearchSkill(SkillPlugin):
             )
             resp.raise_for_status()
             data = resp.json()
-            return data.get("results", [])
+            results = data.get("results", [])
+            return results if isinstance(results, list) else None
         except ImportError:
             logger.debug("requests not available")
-            return []
+            return None
         except Exception as exc:
-            logger.debug("Gateway search failed: %s", exc)
-            return []
-
-    # ── Fallback: Generate Search Links ───────────────────
-
-    def _generate_search_links(self, query: str) -> List[Dict[str, Any]]:
-        """当搜索不可用时，生成搜索引擎链接。"""
-        encoded = quote_plus(query)
-        return [
-            {
-                "title": f"Search: {query}",
-                "url": f"https://duckduckgo.com/?q={encoded}",
-                "snippet": f"DuckDuckGo search results for: {query}",
-                "source": "duckduckgo",
-                "relevance": 1.0,
-            },
-            {
-                "title": f"Search: {query}",
-                "url": f"https://www.google.com/search?q={encoded}",
-                "snippet": f"Google search results for: {query}",
-                "source": "google",
-                "relevance": 0.9,
-            },
-        ]
+            logger.warning("Gateway search failed: %s", exc)
+            return None
 
     # ── Deduplication ─────────────────────────────────────
 
