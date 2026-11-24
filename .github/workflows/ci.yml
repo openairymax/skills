@@ -52,8 +52,18 @@ jobs:
             python -m py_compile "$f" && echo "[OK] $f" || echo "[NO] $f syntax error"
           done
 
-      - name: Install pytest
-        run: python -m pip install --quiet pytest
+      - name: Install test dependencies
+        run: |
+          python -m pip install --quiet pytest pytest-asyncio
+
+      - name: Install agentrt python bindings
+        # 叶仓单测的运行时契约引用 agentrt.plugin_types（机制核 Python 绑定，
+        # SSoT 在 sdk 仓 sdk-python 模块）。叶仓单独 clone 时 sdk/ 不存在，
+        # 历史 CI 因此一直以 ModuleNotFoundError: agentrt 退出（exit 4），
+        # 单测自 2026-10-02 起从未真正执行；独仓组装下按主线安装。
+        run: |
+          python -m pip install --quiet \
+            "agentrt @ git+https://github.com/openairymax/sdk-python@main"
 
       - name: Run unit tests (0.1.6 S-6)
         run: |
