@@ -272,7 +272,9 @@ class TestWebSearchGenerateLinks:
         links = skill._generate_search_links("test query")
         assert len(links) >= 2
         assert any("duckduckgo" in l["url"] for l in links)
-        assert all(l["relevance"] > 0 for l in links)
+        # O-37：回退只提供检索入口，不能冒充有相关度的真实结果
+        assert all(l["kind"] == "search_link" for l in links)
+        assert all(l["relevance"] == 0 for l in links)
 
 
 class TestWebSearchGenerateSummary:
@@ -310,7 +312,10 @@ class TestWebSearchExecute:
         result = await skill.execute({"query": "test query", "max_results": 5})
         assert result["query"] == "test query"
         assert "results" in result
-        assert result["total_found"] > 0
+        # 后端不可用时必须显式降级，total_found 不得把入口链接算作结果
+        assert result["degraded"] is True
+        assert result["total_found"] == 0
+        assert result["results"]
         assert "summary" in result
 
 

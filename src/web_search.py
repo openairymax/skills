@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote_plus, urljoin
@@ -29,6 +30,22 @@ from agentrt.plugin_types import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _tool_endpoint() -> str:
+    """工具执行端点（O-37：不再写死 localhost:8080）。
+
+    网关端口可由 ``AIRY_TOOL_ENDPOINT``（完整 URL）或
+    ``AIRY_GATEWAY_ENDPOINT``（基地址）覆盖，便于容器/远程部署。
+    """
+    base = (
+        os.environ.get("AIRY_TOOL_ENDPOINT")
+        or os.environ.get("AIRY_GATEWAY_ENDPOINT")
+        or "http://127.0.0.1:8080"
+    ).rstrip("/")
+    if base.endswith("/v1/tools/execute"):
+        return base
+    return base + "/v1/tools/execute"
 
 
 class WebSearchSkill(SkillPlugin):
@@ -151,8 +168,10 @@ class WebSearchSkill(SkillPlugin):
         # 尝试通过 Gateway 执行搜索
         results = await self._search_via_gateway(query, max_results, engine, time_range)
 
-        # 如果 Gateway 不可用，返回搜索建议
-        if not results:
+        # 后端不可用时只给检索入口，并显式标记 degraded，
+        # 绝不把链接伪装成“搜索结果”（O-37）。
+        degraded = not results
+        if degraded:
             results = self._generate_search_links(query)
 
         # 去重
@@ -165,14 +184,18 @@ class WebSearchSkill(SkillPlugin):
         results = results[:max_results]
 
         # 生成摘要
-        summary = self._generate_summary(query, results)
+        if degraded:
+            summary = "搜索后端不可用，仅提供检索入口，未返回实际结果。"
+        else:
+            summary = self._generate_summary(query, results)
 
         return {
             "query": query,
             "results": results,
-            "total_found": len(results),
+            "total_found": 0 if degraded else len(results),
             "summary": summary,
             "engine": engine,
+            "degraded": degraded,
         }
 
     # ── Gateway Search ────────────────────────────────────
@@ -196,7 +219,7 @@ class WebSearchSkill(SkillPlugin):
                 "time_range": time_range,
             }
             resp = requests.post(
-                "http://localhost:8080/v1/tools/execute",
+                _tool_endpoint(),
                 json=payload,
                 timeout=15,
             )
@@ -204,31 +227,34 @@ class WebSearchSkill(SkillPlugin):
             data = resp.json()
             return data.get("results", [])
         except ImportError:
-            logger.debug("requests not available")
+            logger.warning("requests not available, cannot reach gateway search")
             return []
         except Exception as exc:
-            logger.debug("Gateway search failed: %s", exc)
+            logger.warning("Gateway search failed: %s", exc)
             return []
 
     # ── Fallback: Generate Search Links ───────────────────
 
     def _generate_search_links(self, query: str) -> List[Dict[str, Any]]:
-        """当搜索不可用时，生成搜索引擎链接。"""
+        """搜索后端不可用时生成检索入口（非真实结果）。"""
         encoded = quote_plus(query)
+        note = "搜索后端不可用，此处仅为检索入口，非实际搜索结果"
         return [
             {
-                "title": f"Search: {query}",
+                "title": f"在 DuckDuckGo 中检索：{query}",
                 "url": f"https://duckduckgo.com/?q={encoded}",
-                "snippet": f"DuckDuckGo search results for: {query}",
+                "snippet": note,
                 "source": "duckduckgo",
-                "relevance": 1.0,
+                "kind": "search_link",
+                "relevance": 0.0,
             },
             {
-                "title": f"Search: {query}",
+                "title": f"在 Google 中检索：{query}",
                 "url": f"https://www.google.com/search?q={encoded}",
-                "snippet": f"Google search results for: {query}",
+                "snippet": note,
                 "source": "google",
-                "relevance": 0.9,
+                "kind": "search_link",
+                "relevance": 0.0,
             },
         ]
 
