@@ -266,15 +266,18 @@ class TestWebSearchRankResults:
         assert ranked[0]["url"] == "https://b.com"
 
 
-class TestWebSearchGenerateLinks:
-    def test_generates_search_links(self):
+class TestWebSearchExecute:
+    @pytest.mark.asyncio
+    async def test_execute_fallback(self):
         skill = WebSearchSkill()
-        links = skill._generate_search_links("test query")
-        assert len(links) >= 2
-        assert any("duckduckgo" in l["url"] for l in links)
-        # O-37：回退只提供检索入口，不能冒充有相关度的真实结果
-        assert all(l["kind"] == "search_link" for l in links)
-        assert all(l["relevance"] == 0 for l in links)
+        result = await skill.execute({"query": "test query", "max_results": 5})
+        assert result["query"] == "test query"
+        assert "results" in result
+        # O-37：后端不可用时如实返回空结果，并显式降级，绝不伪造链接。
+        assert result["degraded"] is True
+        assert result["total_found"] == 0
+        assert result["results"] == []
+        assert "summary" in result
 
 
 class TestWebSearchGenerateSummary:
@@ -303,20 +306,6 @@ class TestWebSearchPreExecute:
         assert ctx["max_results"] == 10
         assert ctx["engine"] == "auto"
         assert ctx["time_range"] == "all"
-
-
-class TestWebSearchExecute:
-    @pytest.mark.asyncio
-    async def test_execute_fallback(self):
-        skill = WebSearchSkill()
-        result = await skill.execute({"query": "test query", "max_results": 5})
-        assert result["query"] == "test query"
-        assert "results" in result
-        # 后端不可用时必须显式降级，total_found 不得把入口链接算作结果
-        assert result["degraded"] is True
-        assert result["total_found"] == 0
-        assert result["results"]
-        assert "summary" in result
 
 
 # ============================================================

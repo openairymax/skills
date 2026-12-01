@@ -10,7 +10,7 @@ import logging
 import os
 import re
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote_plus, urljoin
+from urllib.parse import urljoin
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -168,11 +168,11 @@ class WebSearchSkill(SkillPlugin):
         # 尝试通过 Gateway 执行搜索
         results = await self._search_via_gateway(query, max_results, engine, time_range)
 
-        # 后端不可用时只给检索入口，并显式标记 degraded，
-        # 绝不把链接伪装成“搜索结果”（O-37）。
+        # 后端不可用时如实返回空结果并显式标记 degraded；
+        # O-37：绝不伪造链接冒充“搜索结果”。
         degraded = not results
         if degraded:
-            results = self._generate_search_links(query)
+            results = []
 
         # 去重
         results = self._deduplicate(results)
@@ -232,31 +232,6 @@ class WebSearchSkill(SkillPlugin):
         except Exception as exc:
             logger.warning("Gateway search failed: %s", exc)
             return []
-
-    # ── Fallback: Generate Search Links ───────────────────
-
-    def _generate_search_links(self, query: str) -> List[Dict[str, Any]]:
-        """搜索后端不可用时生成检索入口（非真实结果）。"""
-        encoded = quote_plus(query)
-        note = "搜索后端不可用，此处仅为检索入口，非实际搜索结果"
-        return [
-            {
-                "title": f"在 DuckDuckGo 中检索：{query}",
-                "url": f"https://duckduckgo.com/?q={encoded}",
-                "snippet": note,
-                "source": "duckduckgo",
-                "kind": "search_link",
-                "relevance": 0.0,
-            },
-            {
-                "title": f"在 Google 中检索：{query}",
-                "url": f"https://www.google.com/search?q={encoded}",
-                "snippet": note,
-                "source": "google",
-                "kind": "search_link",
-                "relevance": 0.0,
-            },
-        ]
 
     # ── Deduplication ─────────────────────────────────────
 
