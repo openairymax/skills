@@ -5,12 +5,9 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 import re
 from typing import Any, Dict, List, Optional
-from urllib.parse import urljoin
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -32,20 +29,31 @@ from agentrt.plugin_types import (
 logger = logging.getLogger(__name__)
 
 
-def _tool_endpoint() -> str:
-    """工具执行端点（O-37：不再写死 localhost:8080）。
+_RESULT_LINE = re.compile(r"^\[(\d+)\]\s+(.+)$")
 
-    网关端口可由 ``AIRY_TOOL_ENDPOINT``（完整 URL）或
-    ``AIRY_GATEWAY_ENDPOINT``（基地址）覆盖，便于容器/远程部署。
+
+def _parse_web_search_output(text: str) -> List[Dict[str, Any]]:
+    """把 tool_d web_search 的文本输出解析为结构化结果。
+
+    tool_d 输出格式（builtin_net_search.c）::
+
+        [1] 标题
+            https://example.com/a
+            摘要
     """
-    base = (
-        os.environ.get("AIRY_TOOL_ENDPOINT")
-        or os.environ.get("AIRY_GATEWAY_ENDPOINT")
-        or "http://127.0.0.1:8080"
-    ).rstrip("/")
-    if base.endswith("/v1/tools/execute"):
-        return base
-    return base + "/v1/tools/execute"
+    results: List[Dict[str, Any]] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = _RESULT_LINE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        url = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        snippet = lines[i + 2].strip() if i + 2 < len(lines) else ""
+        results.append({"title": m.group(2).strip(), "url": url, "snippet": snippet})
+        i += 3
+    return results
 
 
 class WebSearchSkill(SkillPlugin):
@@ -165,8 +173,8 @@ class WebSearchSkill(SkillPlugin):
         engine = context.get("engine", "auto")
         time_range = context.get("time_range", "all")
 
-        # 尝试通过 Gateway 执行搜索
-        results = await self._search_via_gateway(query, max_results, engine, time_range)
+        # 经 tool_d 的 web_search 内置工具执行（O-37：网关没有 HTTP 工具端点）
+        results = await self._search_via_tool_d(query, max_results, engine, time_range)
 
         # 后端不可用时如实返回空结果并显式标记 degraded；
         # O-37：绝不伪造链接冒充“搜索结果”。
@@ -200,37 +208,35 @@ class WebSearchSkill(SkillPlugin):
 
     # ── Gateway Search ────────────────────────────────────
 
-    async def _search_via_gateway(
+    async def _search_via_tool_d(
         self,
         query: str,
         max_results: int,
         engine: str,
         time_range: str,
     ) -> List[Dict[str, Any]]:
-        """通过 Gateway API 执行搜索。"""
-        try:
-            import requests
+        """经 SDK 的 tool_d IPC 调用 web_search 内置工具。
 
-            payload = {
-                "action": "web_search",
+        网关只暴露 agent.run / hall.watch 等 HTTP 路由，没有 ``/v1/tools/
+        execute``；工具执行的权威通道是 tool_d 的 Unix socket JSON-RPC，
+        由 ``SyscallProxy`` 统一封装（AIRY_TOOL_SOCK 可覆盖路径）。
+        """
+        try:
+            from agentrt.syscall import SyscallProxy
+
+            params = {
                 "query": query,
                 "max_results": max_results,
                 "engine": engine,
                 "time_range": time_range,
             }
-            resp = requests.post(
-                _tool_endpoint(),
-                json=payload,
-                timeout=15,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            return data.get("results", [])
-        except ImportError:
-            logger.warning("requests not available, cannot reach gateway search")
-            return []
+            res = SyscallProxy(backend="ipc").tool_execute("web_search", params)
+            if not res.get("success"):
+                logger.warning("tool_d web_search failed: %s", res.get("error"))
+                return []
+            return _parse_web_search_output(res.get("output", ""))
         except Exception as exc:
-            logger.warning("Gateway search failed: %s", exc)
+            logger.warning("tool_d web_search unavailable: %s", exc)
             return []
 
     # ── Deduplication ─────────────────────────────────────

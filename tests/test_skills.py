@@ -4,7 +4,7 @@
 import pytest
 
 from skills.src.code_review import CodeReviewSkill
-from skills.src.web_search import WebSearchSkill
+from skills.src.web_search import WebSearchSkill, _parse_web_search_output
 from skills.src.data_analysis import DataAnalysisSkill
 from skills.src.security_audit import SecurityAuditSkill
 from skills.src.text_summarization import TextSummarizationSkill
@@ -208,6 +208,27 @@ class TestWebSearchValidate:
     def test_query_too_long(self):
         skill = WebSearchSkill()
         assert skill.validate_input({"query": "x" * 501}) is False
+
+
+class TestWebSearchToolOutput:
+    """tool_d web_search 文本输出 → 结构化结果（O-37）。"""
+
+    def test_parses_numbered_blocks(self):
+        text = (
+            "[1] Rust async book\n"
+            "    https://rust-lang.github.io/async-book/\n"
+            "    Async programming in Rust.\n"
+            "[2] Tokio tutorial\n"
+            "    https://tokio.rs/tokio/tutorial\n"
+            "    Get started with Tokio.\n"
+        )
+        results = _parse_web_search_output(text)
+        assert len(results) == 2
+        assert results[0]["title"] == "Rust async book"
+        assert results[1]["url"] == "https://tokio.rs/tokio/tutorial"
+
+    def test_ignores_unstructured_text(self):
+        assert _parse_web_search_output("No results found.") == []
 
 
 class TestWebSearchNormalizeUrl:
