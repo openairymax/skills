@@ -48,6 +48,7 @@ find_library(CJSON_LIBRARY NAMES cjson)
 # ==================== text_summarization 技能插件 ====================
 add_library(airy_skill_text_summarization SHARED
     text_summarization/src/plugin_text_summarization.c
+    text_summarization/src/ts_analyze.c
 )
 target_include_directories(airy_skill_text_summarization PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/text_summarization/src
