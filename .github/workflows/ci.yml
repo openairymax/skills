@@ -63,7 +63,7 @@ jobs:
         # 单测自 2026-10-02 起从未真正执行；独仓组装下按主线安装。
         run: |
           python -m pip install --quiet \
-            "agentrt @ git+https://github.com/openairymax/sdk-python@main"
+            "agentrt @ git+https://github.com/openairymax/sdk-python@dev/hubs-01"
 
       - name: Run unit tests (0.1.6 S-6)
         run: |
