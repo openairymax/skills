@@ -86,6 +86,10 @@ set_target_properties(airy_skill_code_review PROPERTIES
 # ==================== security_audit 技能插件 ====================
 add_library(airy_skill_security_audit SHARED
     security_audit/src/plugin_security_audit.c
+    security_audit/src/sa_util.c
+    security_audit/src/sa_pattern.c
+    security_audit/src/sa_audit.c
+    security_audit/src/sa_report.c
 )
 target_include_directories(airy_skill_security_audit PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/security_audit/src
