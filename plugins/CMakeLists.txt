@@ -67,6 +67,7 @@ set_target_properties(airy_skill_text_summarization PROPERTIES
 # ==================== code_review 技能插件 ====================
 add_library(airy_skill_code_review SHARED
     code_review/src/plugin_code_review.c
+    code_review/src/cr_scan.c
 )
 target_include_directories(airy_skill_code_review PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/code_review/src
