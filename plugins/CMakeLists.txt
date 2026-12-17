@@ -108,6 +108,8 @@ set_target_properties(airy_skill_security_audit PROPERTIES
 # ==================== data_analysis 技能插件 ====================
 add_library(airy_skill_data_analysis SHARED
     data_analysis/src/plugin_data_analysis.c
+    data_analysis/src/da_parse.c
+    data_analysis/src/da_stats.c
 )
 target_include_directories(airy_skill_data_analysis PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/data_analysis/src
