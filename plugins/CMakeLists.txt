@@ -128,6 +128,9 @@ set_target_properties(airy_skill_data_analysis PROPERTIES
 # ==================== web_search 技能插件 ====================
 add_library(airy_skill_web_search SHARED
     web_search/src/plugin_web_search.c
+    web_search/src/ws_url.c
+    web_search/src/ws_pipeline.c
+    web_search/src/ws_fetch.c
 )
 target_include_directories(airy_skill_web_search PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/web_search/src
